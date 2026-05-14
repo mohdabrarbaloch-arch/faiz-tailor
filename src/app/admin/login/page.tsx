@@ -1,6 +1,8 @@
 "use client";
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
+import { signInWithEmailAndPassword } from "firebase/auth";
+import { auth } from "@/lib/firebase";
 import { Lock, User, ShoppingBag, Eye, EyeOff, LogIn, AlertCircle } from "@/components/Icons";
 
 export default function AdminLoginPage() {
@@ -26,13 +28,18 @@ export default function AdminLoginPage() {
     setLoading(true);
     setError("");
 
-    await new Promise((r) => setTimeout(r, 1200));
-
-    if (email === "faiz@tailor.com" && password === "faiz123") {
+    try {
+      await signInWithEmailAndPassword(auth, email, password);
       localStorage.setItem("adminAuth", "true");
       router.push("/admin/dashboard");
-    } else {
-      setError("Invalid email or password. Please try again.");
+    } catch (err: any) {
+      const msg =
+        err.code === "auth/user-not-found" || err.code === "auth/invalid-credential"
+          ? "Invalid email or password."
+          : err.code === "auth/too-many-requests"
+          ? "Too many attempts. Try again later."
+          : "Login failed. Check your credentials.";
+      setError(msg);
       setLoading(false);
     }
   };

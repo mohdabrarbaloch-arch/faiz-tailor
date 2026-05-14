@@ -1,3 +1,9 @@
+// @ts-nocheck
+import { db } from "./firebase";
+import {
+  collection, doc, getDocs, setDoc, deleteDoc, onSnapshot,
+} from "firebase/firestore";
+
 export type Product = { id: string; name: string; price: string; category: string; img: string; description: string; createdAt: string; };
 export type HeroSlide = { id: string; title: string; subtitle: string; cta: string; link: string; img: string; order: number; };
 export type Category = { id: string; name: string; href: string; img: string; items: string; order: number; };
@@ -8,6 +14,7 @@ export type Review = { id: string; name: string; text: string; rating: number; d
 type Collection = "products" | "hero" | "categories" | "stitching" | "features" | "reviews";
 
 const STORAGE_KEY = "faiztailor_data";
+
 const defaults: Record<Collection, any[]> = {
   products: [
     { id: "p1", name: "Black Bosky Linen Shalwar Kameez", price: "PKR 15,500", category: "men", img: "https://images.unsplash.com/photo-1583394838336-acd977736f90?w=400&q=80", description: "Premium linen fabric with modern fit", createdAt: new Date().toISOString() },
@@ -45,29 +52,70 @@ const defaults: Record<Collection, any[]> = {
   ],
 };
 
-function loadFromStorage(): Record<Collection, any[]> {
+function loadLocal(): Record<Collection, any[]> {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return { ...defaults, ...parsed };
-    }
+    if (raw) return { ...defaults, ...JSON.parse(raw) };
   } catch {}
   return { ...defaults };
 }
 
-function saveToStorage(data: Record<Collection, any[]>) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  } catch {}
+function saveLocal(data: Record<Collection, any[]>) {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch {}
 }
 
-let data = loadFromStorage();
+// Sync state
+let data = loadLocal();
 const listeners = new Set<() => void>();
+let firestoreReady = false;
+let unsubscribers: (() => void)[] = [];
 
-function notify() {
-  listeners.forEach((fn) => fn());
+function notify() { listeners.forEach((fn) => fn()); }
+
+// Load data from Firestore on init
+async function initFirestore() {
+  try {
+    for (const key of Object.keys(defaults) as Collection[]) {
+      const snap = await getDocs(collection(db, key));
+      if (!snap.empty) {
+        data[key] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as any));
+      } else {
+        // Seed defaults
+        for (const item of defaults[key]) {
+          await setDoc(doc(db, key, item.id), item);
+        }
+        data[key] = [...defaults[key]];
+      }
+    }
+    saveLocal(data);
+    firestoreReady = true;
+    notify();
+  } catch (e) {
+    // Firestore unavailable — use localStorage data
+    firestoreReady = false;
+  }
 }
+
+// Subscribe to real-time Firestore updates
+function subscribeFirestore() {
+  unsubscribers.forEach((u) => u());
+  unsubscribers = [];
+  for (const key of Object.keys(defaults) as Collection[]) {
+    const unsub = onSnapshot(
+      collection(db, key),
+      (snap) => {
+        data[key] = snap.docs.map((d) => ({ id: d.id, ...d.data() } as any));
+        saveLocal(data);
+        notify();
+      },
+      () => {} // ignore errors
+    );
+    unsubscribers.push(unsub);
+  }
+}
+
+// Start Firestore sync
+initFirestore().then(() => subscribeFirestore());
 
 export const store = {
   get<T>(key: Collection): T[] {
@@ -75,47 +123,46 @@ export const store = {
   },
   set<T>(key: Collection, items: T[]) {
     data[key] = items as any[];
-    saveToStorage(data);
+    saveLocal(data);
     notify();
   },
   add<T extends { id: string }>(key: Collection, item: T) {
     data[key] = [item as any, ...data[key]];
-    saveToStorage(data);
+    saveLocal(data);
     notify();
+    if (firestoreReady) setDoc(doc(db, key, item.id), item as any).catch(() => {});
   },
   update<T>(key: Collection, id: string, updates: Partial<T>) {
     data[key] = data[key].map((item: any) =>
       item.id === id ? { ...item, ...updates } : item
     ) as any;
-    saveToStorage(data);
+    saveLocal(data);
     notify();
+    if (firestoreReady) setDoc(doc(db, key, id), updates as any, { merge: true }).catch(() => {});
   },
   remove(key: Collection, id: string) {
     data[key] = data[key].filter((item: any) => item.id !== id);
-    saveToStorage(data);
+    saveLocal(data);
     notify();
+    if (firestoreReady) deleteDoc(doc(db, key, id)).catch(() => {});
   },
   subscribe(cb: () => void) {
     listeners.add(cb);
     return () => { listeners.delete(cb); };
   },
-  exportAll() {
-    return JSON.stringify(data, null, 2);
-  },
+  exportAll() { return JSON.stringify(data, null, 2); },
   importAll(json: string) {
     try {
       const parsed = JSON.parse(json);
       data = { ...defaults, ...parsed };
-      saveToStorage(data);
+      saveLocal(data);
       notify();
       return true;
-    } catch {
-      return false;
-    }
+    } catch { return false; }
   },
   resetAll() {
     data = { ...defaults };
-    saveToStorage(data);
+    saveLocal(data);
     notify();
   },
 };

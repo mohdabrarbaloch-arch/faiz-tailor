@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
+import { onAuthStateChanged, signOut } from "firebase/auth";
+import { auth } from "@/lib/firebase";
 import { store } from "@/lib/store";
 import type { Product, HeroSlide, Category, StitchingService, Feature, Review } from "@/lib/store";
 import {
@@ -101,15 +103,22 @@ export default function AdminDashboard() {
   };
 
   useEffect(() => {
-    const auth = localStorage.getItem("adminAuth");
-    if (auth !== "true") { router.push("/admin/login"); return; }
-    setIsAuth(true);
-    loadAll();
-    const unsub = store.subscribe(loadAll);
-    return () => unsub();
+    const local = localStorage.getItem("adminAuth");
+    if (local !== "true") { router.push("/admin/login"); return; }
+    const unsub = onAuthStateChanged(auth, (user) => {
+      if (!user) { localStorage.removeItem("adminAuth"); router.push("/admin/login"); return; }
+      setIsAuth(true);
+      loadAll();
+    });
+    const unsubStore = store.subscribe(loadAll);
+    return () => { unsub(); unsubStore(); };
   }, [router]);
 
-  const handleLogout = () => { localStorage.removeItem("adminAuth"); router.push("/admin/login"); };
+  const handleLogout = async () => {
+    await signOut(auth);
+    localStorage.removeItem("adminAuth");
+    router.push("/admin/login");
+  };
   const showToast = (message: string, type: "success" | "error" = "success") => setToast({ message, type });
 
   // Product CRUD
